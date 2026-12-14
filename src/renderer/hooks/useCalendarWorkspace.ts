@@ -1,9 +1,17 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type SetStateAction,
+} from 'react';
 import { logCalendarMemoryCounters } from '../diagnostics/calendarMemoryDiag';
 import { shouldReplaceVisibleRange, visibleRangeKey } from './calendarVisibleRange';
 import { buildUnifiedCalendarFeed, type SourceVisibilityState } from '../../shared/calendar/unifiedCalendarItem';
 import type { CalendarEvent, CalendarListEntry } from '../../shared/calendar/types';
 import type { ScheduleBlock } from '../../shared/scheduling/types';
+import { isActiveScheduleBlock } from '../../shared/scheduling/classification';
 import { calendarBridgeService } from '../services/calendarBridgeService';
 import { resolveAuthContextTimeZone } from '../services/authContextTimeZone';
 import { createScheduleBlockService } from '../services/scheduleBlockService';
@@ -18,6 +26,21 @@ export type VisibleRange = {
   rangeEnd: string;
 };
 
+function upsertBlock(list: ScheduleBlock[], block: ScheduleBlock): ScheduleBlock[] {
+  const index = list.findIndex((entry) => entry.id === block.id);
+  if (index === -1) {
+    return [...list, block].sort((a, b) => a.scheduledStartAt.localeCompare(b.scheduledStartAt));
+  }
+
+  const next = list.slice();
+  next[index] = block;
+  return next;
+}
+
+function removeBlock(list: ScheduleBlock[], blockId: string): ScheduleBlock[] {
+  return list.filter((entry) => entry.id !== blockId);
+}
+
 export function useCalendarWorkspace() {
   const agenda = useAgenda();
   const { user, authContextReady } = useAuth();
@@ -27,9 +50,17 @@ export function useCalendarWorkspace() {
   const [googleEvents, setGoogleEvents] = useState<CalendarEvent[]>([]);
   const [calendarList, setCalendarList] = useState<CalendarListEntry[]>([]);
   const [scheduleBlocks, setScheduleBlocks] = useState<ScheduleBlock[]>([]);
+  const [activeScheduleBlocks, setActiveScheduleBlocks] = useState<ScheduleBlock[]>([]);
   const [blocksLoading, setBlocksLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
+  const [mutationEpoch, setMutationEpoch] = useState(0);
+
   const lastRangeKey = useRef<string | null>(null);
+  const rangeRequestIdRef = useRef(0);
+  const classificationRequestIdRef = useRef(0);
+  const authGenerationRef = useRef(0);
+  const workspaceAliveRef = useRef(true);
+  const activeExpiryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [visibility, setVisibility] = useState<SourceVisibilityState>({
     showAsunaBlocks: true,
@@ -38,13 +69,27 @@ export function useCalendarWorkspace() {
   });
 
   useEffect(() => {
+    workspaceAliveRef.current = true;
+    return () => {
+      workspaceAliveRef.current = false;
+      if (activeExpiryTimerRef.current) {
+        clearTimeout(activeExpiryTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     if (!authContextReady) {
       setTimeZoneReady(false);
       return;
     }
 
+    authGenerationRef.current += 1;
     setTimeZoneReady(false);
     void resolveAuthContextTimeZone(user?.id ?? null).then((resolved) => {
+      if (!workspaceAliveRef.current) {
+        return;
+      }
       setTimeZone(resolved);
       setTimeZoneReady(true);
       if (import.meta.env.DEV) {
@@ -57,12 +102,100 @@ export function useCalendarWorkspace() {
     });
   }, [authContextReady, user?.id]);
 
-  const loadRange = useCallback(async (range: VisibleRange) => {
+  const scheduleActiveExpiryRefresh = useCallback((blocks: readonly ScheduleBlock[]) => {
+    if (activeExpiryTimerRef.current) {
+      clearTimeout(activeExpiryTimerRef.current);
+      activeExpiryTimerRef.current = null;
+    }
+
+    const nowMs = Date.now();
+    const nextEndMs = blocks.reduce<number | null>((min, block) => {
+      const endMs = new Date(block.scheduledEndAt).getTime();
+      if (!Number.isFinite(endMs) || endMs <= nowMs) {
+        return min;
+      }
+      if (min === null || endMs < min) {
+        return endMs;
+      }
+      return min;
+    }, null);
+
+    if (nextEndMs === null) {
+      return;
+    }
+
+    const delay = Math.max(0, nextEndMs - nowMs + 250);
+    activeExpiryTimerRef.current = setTimeout(() => {
+      if (!workspaceAliveRef.current) {
+        return;
+      }
+      void loadActiveBlocksRef.current(true);
+    }, delay);
+  }, []);
+
+  const loadActiveBlocks = useCallback(async (fromExpiryTimer = false) => {
+    const requestId = ++classificationRequestIdRef.current;
+    const authGen = authGenerationRef.current;
+
+    try {
+      const blocks = await scheduleBlockService.listActiveScheduleBlocksForClassification();
+      if (!workspaceAliveRef.current) {
+        return;
+      }
+      if (authGen !== authGenerationRef.current) {
+        return;
+      }
+      if (requestId !== classificationRequestIdRef.current) {
+        return;
+      }
+
+      setActiveScheduleBlocks(blocks);
+      if (!fromExpiryTimer) {
+        scheduleActiveExpiryRefresh(blocks);
+      } else {
+        scheduleActiveExpiryRefresh(blocks);
+      }
+    } catch {
+      if (requestId === classificationRequestIdRef.current && workspaceAliveRef.current) {
+        setActiveScheduleBlocks([]);
+      }
+    }
+  }, [scheduleActiveExpiryRefresh]);
+
+  const loadActiveBlocksRef = useRef(loadActiveBlocks);
+  loadActiveBlocksRef.current = loadActiveBlocks;
+
+  useEffect(() => {
+    if (!authContextReady || !user?.id) {
+      setActiveScheduleBlocks([]);
+      return;
+    }
+
+    void loadActiveBlocks();
+  }, [authContextReady, loadActiveBlocks, user?.id, mutationEpoch]);
+
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void loadActiveBlocksRef.current(true);
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
+
+  const loadRange = useCallback(async (range: VisibleRange, force = false) => {
     const key = visibleRangeKey(range);
-    if (lastRangeKey.current === key) {
+    if (!force && lastRangeKey.current === key) {
       return;
     }
     lastRangeKey.current = key;
+
+    const requestId = ++rangeRequestIdRef.current;
+    const authGen = authGenerationRef.current;
 
     setGoogleLoading(true);
     setBlocksLoading(true);
@@ -79,6 +212,16 @@ export function useCalendarWorkspace() {
         }),
       ]);
 
+      if (!workspaceAliveRef.current) {
+        return;
+      }
+      if (authGen !== authGenerationRef.current) {
+        return;
+      }
+      if (requestId !== rangeRequestIdRef.current) {
+        return;
+      }
+
       setGoogleEvents(feed.events);
       setCalendarList(feed.calendarList);
       setScheduleBlocks(blocks);
@@ -92,8 +235,10 @@ export function useCalendarWorkspace() {
       });
       void window.diagnosticsApi?.reportRendererMemoryDetail?.('range-fetch-after');
     } finally {
-      setGoogleLoading(false);
-      setBlocksLoading(false);
+      if (requestId === rangeRequestIdRef.current && workspaceAliveRef.current) {
+        setGoogleLoading(false);
+        setBlocksLoading(false);
+      }
     }
   }, []);
 
@@ -101,11 +246,13 @@ export function useCalendarWorkspace() {
     setVisibleRange((current) => {
       const next = typeof update === 'function' ? update(current) : update;
       if (next === null) {
+        rangeRequestIdRef.current += 1;
         return null;
       }
       if (!shouldReplaceVisibleRange(current, next)) {
         return current;
       }
+      rangeRequestIdRef.current += 1;
       return next;
     });
   }, []);
@@ -132,6 +279,48 @@ export function useCalendarWorkspace() {
     });
   }, [googleEvents, scheduleBlocks, visibility, visibleRange]);
 
+  const scheduleBlocksById = useMemo(() => {
+    const map = new Map<string, ScheduleBlock>();
+    for (const block of activeScheduleBlocks) {
+      map.set(block.id, block);
+    }
+    for (const block of scheduleBlocks) {
+      map.set(block.id, block);
+    }
+    return map;
+  }, [activeScheduleBlocks, scheduleBlocks]);
+
+  const notifyMutation = useCallback(() => {
+    setMutationEpoch((value) => value + 1);
+    lastRangeKey.current = null;
+    classificationRequestIdRef.current += 1;
+    rangeRequestIdRef.current += 1;
+    if (visibleRange) {
+      void loadRange(visibleRange, true);
+    }
+    void loadActiveBlocks();
+  }, [loadActiveBlocks, loadRange, visibleRange]);
+
+  useEffect(() => {
+    scheduleActiveExpiryRefresh(activeScheduleBlocks);
+  }, [activeScheduleBlocks, scheduleActiveExpiryRefresh]);
+
+  const upsertScheduleBlock = useCallback((block: ScheduleBlock) => {
+    const nowMs = Date.now();
+    setScheduleBlocks((prev) => upsertBlock(prev, block));
+    setActiveScheduleBlocks((prev) => {
+      if (!isActiveScheduleBlock(block, nowMs)) {
+        return removeBlock(prev, block.id);
+      }
+      return upsertBlock(prev, block);
+    });
+  }, []);
+
+  const removeScheduleBlockFromState = useCallback((blockId: string) => {
+    setScheduleBlocks((prev) => removeBlock(prev, blockId));
+    setActiveScheduleBlocks((prev) => removeBlock(prev, blockId));
+  }, []);
+
   return {
     agenda,
     timeZone,
@@ -139,17 +328,29 @@ export function useCalendarWorkspace() {
     setVisibleRange: setVisibleRangeStable,
     unifiedItems,
     scheduleBlocks,
+    activeScheduleBlocks,
+    scheduleBlocksById,
     googleEvents,
     calendarList,
     visibility,
     setVisibility,
     blocksLoading,
     googleLoading,
+    mutationEpoch,
     reloadRange: () => {
       lastRangeKey.current = null;
+      rangeRequestIdRef.current += 1;
       if (visibleRange) {
-        void loadRange(visibleRange);
+        void loadRange(visibleRange, true);
       }
     },
+    reloadActiveBlocks: () => {
+      classificationRequestIdRef.current += 1;
+      void loadActiveBlocks();
+    },
+    notifyMutation,
+    upsertScheduleBlock,
+    removeScheduleBlockFromState,
+    scheduleBlockService,
   };
 }

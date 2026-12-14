@@ -1,7 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { SupabaseClient, User } from '@supabase/supabase-js';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import {
   createScheduleBlockService,
+  ScheduleBlockConflictError,
+  ScheduleBlockDuplicateIdError,
+  ScheduleBlockIneligibleTaskError,
+  ScheduleBlockLifecycleError,
+  ScheduleBlockNotFoundError,
   ScheduleBlockServiceError,
 } from './scheduleBlockService';
 import type { ScheduleBlockRow } from '../../shared/scheduling/types';
@@ -27,118 +32,194 @@ const blockRow: ScheduleBlockRow = {
   updated_at: '2026-03-09T12:00:00.000Z',
 };
 
-function createMockClient(): SupabaseClient {
+function createMockClient(): SupabaseClient & {
+  _chain: Record<string, ReturnType<typeof vi.fn>>;
+  rpc: ReturnType<typeof vi.fn>;
+} {
   const chain = {
     select: vi.fn().mockReturnThis(),
-    insert: vi.fn().mockReturnThis(),
-    update: vi.fn().mockReturnThis(),
     eq: vi.fn().mockReturnThis(),
     lt: vi.fn().mockReturnThis(),
     gt: vi.fn().mockReturnThis(),
     order: vi.fn(),
-    single: vi.fn(),
+    limit: vi.fn(),
   };
 
   return {
     from: vi.fn(() => chain),
-    auth: {
-      getUser: vi.fn(),
-    },
+    auth: { getUser: vi.fn() },
+    rpc: vi.fn(),
     _chain: chain,
-  } as unknown as SupabaseClient & { _chain: typeof chain };
+  } as unknown as SupabaseClient & {
+    _chain: typeof chain;
+    rpc: ReturnType<typeof vi.fn>;
+  };
 }
 
-describe('scheduleBlockService', () => {
-  it('create does not send task_title_snapshot', async () => {
+describe('scheduleBlockService RPC contract', () => {
+  it('create calls create_schedule_block with canonical id', async () => {
     const client = createMockClient();
-    vi.mocked(client.auth.getUser).mockResolvedValue({
-      data: { user: { id: 'user-1' } as User },
-      error: null,
-    });
-    client._chain.single.mockResolvedValue({ data: blockRow, error: null });
+    client.rpc.mockResolvedValue({ data: blockRow, error: null });
 
     const service = createScheduleBlockService(client);
     const block = await service.createScheduleBlock({
+      id: 'op-uuid-1',
       taskId: 'task-1',
       scheduledStartAt: '2026-03-10T15:00:00.000Z',
       scheduledEndAt: '2026-03-10T16:00:00.000Z',
       timezone: 'America/Chicago',
     });
 
-    const insertPayload = vi.mocked(client._chain.insert).mock.calls[0][0] as Record<string, unknown>;
-    expect(insertPayload.task_title_snapshot).toBeUndefined();
-    expect(insertPayload.task_id).toBe('task-1');
+    expect(client.rpc).toHaveBeenCalledWith('create_schedule_block', {
+      p_id: 'op-uuid-1',
+      p_task_id: 'task-1',
+      p_scheduled_start_at: '2026-03-10T15:00:00.000Z',
+      p_scheduled_end_at: '2026-03-10T16:00:00.000Z',
+      p_timezone: 'America/Chicago',
+    });
     expect(block.taskTitleSnapshot).toBe('Trusted title');
   });
 
-  it('rejects invalid time range before insert', async () => {
+  it('rejects invalid time range before rpc', async () => {
     const client = createMockClient();
-    vi.mocked(client.auth.getUser).mockResolvedValue({
-      data: { user: { id: 'user-1' } as User },
-      error: null,
-    });
-
     const service = createScheduleBlockService(client);
 
     await expect(
       service.createScheduleBlock({
+        id: 'op-uuid-1',
         taskId: 'task-1',
         scheduledStartAt: '2026-03-10T16:00:00.000Z',
         scheduledEndAt: '2026-03-10T15:00:00.000Z',
         timezone: 'America/Chicago',
       }),
     ).rejects.toBeInstanceOf(ScheduleBlockServiceError);
+
+    expect(client.rpc).not.toHaveBeenCalled();
   });
 
-  it('cancels on same row', async () => {
+  it('maps duplicate canonical id rpc errors', async () => {
     const client = createMockClient();
-    client._chain.single.mockResolvedValue({
-      data: {
-        ...blockRow,
-        status: 'cancelled',
-        cancel_reason: 'user_unscheduled',
-        cancelled_at: '2026-03-10T12:00:00.000Z',
-      },
+    client.rpc.mockResolvedValue({
+      data: null,
+      error: { message: 'schedule block id conflict', code: 'P0001' },
+    });
+
+    const service = createScheduleBlockService(client);
+    await expect(
+      service.createScheduleBlock({
+        id: 'op-uuid-1',
+        taskId: 'task-1',
+        scheduledStartAt: '2026-03-10T15:00:00.000Z',
+        scheduledEndAt: '2026-03-10T16:00:00.000Z',
+        timezone: 'America/Chicago',
+      }),
+    ).rejects.toBeInstanceOf(ScheduleBlockDuplicateIdError);
+  });
+
+  it('maps ineligible task rpc errors', async () => {
+    const client = createMockClient();
+    client.rpc.mockResolvedValue({
+      data: null,
+      error: { message: 'task is not eligible for scheduling', code: 'P0001' },
+    });
+
+    const service = createScheduleBlockService(client);
+    await expect(
+      service.createScheduleBlock({
+        id: 'op-uuid-2',
+        taskId: 'task-1',
+        scheduledStartAt: '2026-03-10T15:00:00.000Z',
+        scheduledEndAt: '2026-03-10T16:00:00.000Z',
+        timezone: 'America/Chicago',
+      }),
+    ).rejects.toBeInstanceOf(ScheduleBlockIneligibleTaskError);
+  });
+
+  it('cancel calls cancel_schedule_block_user_unscheduled', async () => {
+    const client = createMockClient();
+    client.rpc.mockResolvedValue({
+      data: { ...blockRow, status: 'cancelled', cancel_reason: 'user_unscheduled' },
       error: null,
     });
 
     const service = createScheduleBlockService(client);
     await service.cancelScheduleBlock('block-1', blockRow.updated_at);
 
-    expect(client._chain.update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        status: 'cancelled',
-        cancel_reason: 'user_unscheduled',
-      }),
-    );
+    expect(client.rpc).toHaveBeenCalledWith('cancel_schedule_block_user_unscheduled', {
+      p_block_id: 'block-1',
+      p_expected_updated_at: blockRow.updated_at,
+    });
   });
 
-  it('restores same row', async () => {
+  it('restore calls restore_user_unscheduled_schedule_block', async () => {
     const client = createMockClient();
-    client._chain.single.mockResolvedValue({ data: blockRow, error: null });
+    client.rpc.mockResolvedValue({ data: blockRow, error: null });
 
     const service = createScheduleBlockService(client);
     await service.restoreScheduleBlock('block-1', blockRow.updated_at);
 
-    expect(client._chain.update).toHaveBeenCalledWith({
-      status: 'scheduled',
-      cancel_reason: null,
-      cancelled_at: null,
+    expect(client.rpc).toHaveBeenCalledWith('restore_user_unscheduled_schedule_block', {
+      p_block_id: 'block-1',
+      p_expected_updated_at: blockRow.updated_at,
     });
   });
 
-  it('lists with range intersection filters', async () => {
+  it('restore rejects non user_unscheduled cancel reason client-side', async () => {
     const client = createMockClient();
-    client._chain.order.mockResolvedValue({ data: [blockRow], error: null });
-
     const service = createScheduleBlockService(client);
-    const blocks = await service.listScheduleBlocks({
-      rangeStart: '2026-03-10T00:00:00.000Z',
-      rangeEnd: '2026-03-11T00:00:00.000Z',
+
+    await expect(
+      service.restoreScheduleBlock('block-1', blockRow.updated_at, {
+        cancelReason: 'task_completed',
+      }),
+    ).rejects.toBeInstanceOf(ScheduleBlockLifecycleError);
+
+    expect(client.rpc).not.toHaveBeenCalled();
+  });
+
+  it('move maps update conflict', async () => {
+    const client = createMockClient();
+    client.rpc.mockResolvedValue({
+      data: null,
+      error: { message: 'schedule block update conflict', code: 'P0001' },
     });
 
-    expect(client._chain.lt).toHaveBeenCalledWith('scheduled_start_at', '2026-03-11T00:00:00.000Z');
-    expect(client._chain.gt).toHaveBeenCalledWith('scheduled_end_at', '2026-03-10T00:00:00.000Z');
+    const service = createScheduleBlockService(client);
+    await expect(
+      service.moveScheduleBlock(
+        'block-1',
+        {
+          scheduledStartAt: '2026-03-10T16:00:00.000Z',
+          scheduledEndAt: '2026-03-10T17:00:00.000Z',
+          timezone: 'America/Chicago',
+        },
+        blockRow.updated_at,
+      ),
+    ).rejects.toBeInstanceOf(ScheduleBlockConflictError);
+  });
+
+  it('maps not found rpc errors', async () => {
+    const client = createMockClient();
+    client.rpc.mockResolvedValue({
+      data: null,
+      error: { message: 'schedule block not found', code: 'P0001' },
+    });
+
+    const service = createScheduleBlockService(client);
+    await expect(
+      service.cancelScheduleBlock('block-1', blockRow.updated_at),
+    ).rejects.toBeInstanceOf(ScheduleBlockNotFoundError);
+  });
+
+  it('lists active blocks for classification via select', async () => {
+    const client = createMockClient();
+    client._chain.order.mockReturnValue(client._chain);
+    client._chain.limit.mockResolvedValue({ data: [blockRow], error: null });
+
+    const service = createScheduleBlockService(client);
+    const blocks = await service.listActiveScheduleBlocksForClassification();
+
+    expect(client._chain.eq).toHaveBeenCalledWith('status', 'scheduled');
     expect(blocks).toHaveLength(1);
   });
 });

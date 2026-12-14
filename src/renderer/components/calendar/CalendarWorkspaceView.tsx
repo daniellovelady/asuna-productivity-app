@@ -13,10 +13,33 @@ import { CalendarSourceVisibility } from './CalendarSourceVisibility';
 import { CalendarEventDetailDialog } from './CalendarEventDetailDialog';
 import { CalendarNavigator } from './CalendarNavigator';
 import { TaskSchedulingDrawer } from './TaskSchedulingDrawer';
+import {
+  CalendarSchedulingProvider,
+  useCalendarSchedulingContext,
+} from './scheduling/CalendarSchedulingProvider';
 import './calendar-workspace.css';
+import { useAuth } from '../../hooks/useAuth';
+
+function CalendarSchedulingWorkspaceAlerts(): JSX.Element | null {
+  const scheduling = useCalendarSchedulingContext();
+  if (!scheduling.schedulingError) {
+    return null;
+  }
+
+  return (
+    <p className="settings-error" role="alert">
+      {scheduling.schedulingError}{' '}
+      <button type="button" className="calendar-task-row__action" onClick={scheduling.clearSchedulingError}>
+        Dismiss
+      </button>
+    </p>
+  );
+}
 
 export function CalendarWorkspaceView(): JSX.Element {
   const workspace = useCalendarWorkspace();
+  const { user } = useAuth();
+  const activeViewRef = useRef<string>('dayGridMonth');
 
   useEffect(() => {
     logCalendarLifecycle('workspace-mount');
@@ -126,47 +149,62 @@ export function CalendarWorkspaceView(): JSX.Element {
         <p className="task-panel-message" role="status">Updating calendar range…</p>
       ) : null}
 
-      <div className="calendar-workspace__layout">
-        <aside className="calendar-left-panel">
-          <CalendarNavigator
-            timeZone={workspace.timeZone}
-            focusDateIso={focusDateIso}
-            onSelectDate={(date) => {
-              setFocusDateIso(date);
-              gridRef.current?.gotoDate(date);
-            }}
-            onSelectMonth={(command) => {
-              gridRef.current?.applyMonthSelection(command);
-            }}
-          />
-          <CalendarSourceVisibility
-            visibility={workspace.visibility}
-            calendarList={workspace.calendarList}
-            onChange={(next) => {
-              setVisibility(next);
-              logCalendarMemoryCounters({
-                reason: 'calendar-source-toggle',
-                unifiedItemCount: workspace.unifiedItems.length,
-                googleEventCount: workspace.googleEvents.length,
-                scheduleBlockCount: workspace.scheduleBlocks.length,
-              });
-            }}
-          />
-          <TaskSchedulingDrawer scheduleBlocks={workspace.scheduleBlocks} nowMs={nowMs} />
-        </aside>
+      <CalendarSchedulingProvider
+        workspace={workspace}
+        tasks={tasks}
+        timeZone={workspace.timeZone}
+        activeViewRef={activeViewRef}
+        authUserId={user?.id ?? null}
+      >
+        <CalendarSchedulingWorkspaceAlerts />
+        <div className="calendar-workspace__layout">
+          <aside className="calendar-left-panel">
+            <CalendarNavigator
+              timeZone={workspace.timeZone}
+              focusDateIso={focusDateIso}
+              onSelectDate={(date) => {
+                setFocusDateIso(date);
+                gridRef.current?.gotoDate(date);
+              }}
+              onSelectMonth={(command) => {
+                gridRef.current?.applyMonthSelection(command);
+              }}
+            />
+            <CalendarSourceVisibility
+              visibility={workspace.visibility}
+              calendarList={workspace.calendarList}
+              onChange={(next) => {
+                setVisibility(next);
+                logCalendarMemoryCounters({
+                  reason: 'calendar-source-toggle',
+                  unifiedItemCount: workspace.unifiedItems.length,
+                  googleEventCount: workspace.googleEvents.length,
+                  scheduleBlockCount: workspace.scheduleBlocks.length,
+                });
+              }}
+            />
+            <TaskSchedulingDrawer
+              scheduleBlocks={workspace.activeScheduleBlocks}
+              nowMs={nowMs}
+            />
+          </aside>
 
-        <CalendarGridHost
-          ref={gridRef}
-          timeZone={workspace.timeZone}
-          timeZoneReady={workspace.timeZoneReady}
-          unifiedItems={workspace.unifiedItems}
-          scheduleBlockCount={workspace.scheduleBlocks.length}
-          googleEventCount={workspace.googleEvents.length}
-          onRangeChange={handleRangeChange}
-          onFocusDateChange={setFocusDateIso}
-          onEventSelected={setSelectedDetail}
-        />
-      </div>
+          <CalendarGridHost
+            ref={gridRef}
+            timeZone={workspace.timeZone}
+            timeZoneReady={workspace.timeZoneReady}
+            unifiedItems={workspace.unifiedItems}
+            scheduleBlockCount={workspace.scheduleBlocks.length}
+            googleEventCount={workspace.googleEvents.length}
+            onRangeChange={handleRangeChange}
+            onFocusDateChange={setFocusDateIso}
+            onEventSelected={setSelectedDetail}
+            onViewChange={(view) => {
+              activeViewRef.current = view;
+            }}
+          />
+        </div>
+      </CalendarSchedulingProvider>
 
       <CalendarEventDetailDialog
         item={selectedDetail}

@@ -16,6 +16,12 @@ export const READ_ONLY_CALENDAR_CAPABILITIES: UnifiedCalendarCapabilities = {
   canResize: false,
 };
 
+export const SCHEDULE_BLOCK_EDIT_CAPABILITIES: UnifiedCalendarCapabilities = {
+  canEdit: true,
+  canDrag: true,
+  canResize: true,
+};
+
 export interface UnifiedCalendarItemBase {
   id: string;
   source: UnifiedCalendarSource;
@@ -60,7 +66,7 @@ export function mapScheduleBlockToUnifiedItem(block: ScheduleBlock): AsunaSchedu
     start: block.scheduledStartAt,
     end: block.scheduledEndAt,
     allDay: false,
-    capabilities: { ...READ_ONLY_CALENDAR_CAPABILITIES },
+    capabilities: { ...SCHEDULE_BLOCK_EDIT_CAPABILITIES },
     scheduleBlockId: block.id,
     taskId: block.taskId,
     taskTitleSnapshot: block.taskTitleSnapshot,

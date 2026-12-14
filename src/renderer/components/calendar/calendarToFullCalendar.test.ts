@@ -4,6 +4,22 @@ import {
   productionCalendarInteractionDisabled,
   unifiedItemToFullCalendarEvent,
 } from './calendarToFullCalendar';
+import {
+  CALENDAR_PRODUCTION_SCHEDULING_MUTATIONS_ENABLED,
+  productionSchedulingMutationsEnabled,
+  SCHEDULING_MUTATIONS_DISABLED_MESSAGE,
+} from './scheduling/calendarSchedulingProductionGate';
+
+describe('calendarSchedulingProductionGate', () => {
+  it('defaults production scheduling mutations to disabled', () => {
+    expect(CALENDAR_PRODUCTION_SCHEDULING_MUTATIONS_ENABLED).toBe(false);
+    expect(productionSchedulingMutationsEnabled()).toBe(false);
+  });
+
+  it('exposes a user-facing disabled message', () => {
+    expect(SCHEDULING_MUTATIONS_DISABLED_MESSAGE).toMatch(/temporarily disabled/i);
+  });
+});
 
 describe('productionCalendarInteractionDisabled', () => {
   it('disables drag, resize, and drop', () => {

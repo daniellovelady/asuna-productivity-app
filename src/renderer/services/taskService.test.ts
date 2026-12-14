@@ -104,7 +104,6 @@ describe('createTaskService', () => {
       title: 'Test task',
       description: 'Notes',
       priority: 'medium',
-      status: 'pending',
       user_id: 'user-id',
     });
     expect(task.description).toBe('Notes');
@@ -125,7 +124,6 @@ describe('createTaskService', () => {
       title: 'Test task',
       description: null,
       priority: 'medium',
-      status: 'pending',
       user_id: 'user-id',
     });
   });
@@ -148,10 +146,20 @@ describe('createTaskService', () => {
       title: 'Test task',
       description: null,
       priority: 'high',
-      status: 'pending',
       user_id: 'user-id',
     });
     expect(task.priority).toBe('high');
+  });
+
+  it('rejects direct status mutation in updateTask', async () => {
+    const client = createMockClient();
+    const service = createTaskService(client);
+
+    await expect(
+      service.updateTask('task-id', { status: 'in_progress' }, taskRow.updated_at),
+    ).rejects.toBeInstanceOf(TaskServiceError);
+
+    expect(client._chain.update).not.toHaveBeenCalled();
   });
 
   it('updates description', async () => {

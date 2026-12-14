@@ -90,7 +90,8 @@ describe.skipIf(!hasRlsTestEnv)('task RLS isolation', () => {
     expect(ownerError).toBeNull();
     expect(ownerData?.title).toBe('A-secret');
 
-    await clientA.from('tasks').delete().eq('id', taskId);
+    const cleanupService = createTaskService(clientA);
+    await cleanupService.deleteTask(taskId, ownerData.updated_at as string);
     await clientA.auth.signOut();
   });
 });

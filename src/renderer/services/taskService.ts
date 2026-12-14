@@ -108,7 +108,6 @@ export function createTaskService(client: SupabaseClient) {
           title: input.title,
           description: input.description ?? null,
           priority: input.priority ?? 'medium',
-          status: 'pending',
           user_id: userId,
         })
         .select()
@@ -137,7 +136,9 @@ export function createTaskService(client: SupabaseClient) {
       }
 
       if (patch.status !== undefined) {
-        updatePayload.status = patch.status;
+        throw new TaskServiceError(
+          'Task status cannot be changed directly. Use task completion or other approved actions.',
+        );
       }
 
       if (patch.priority !== undefined) {

@@ -27,10 +27,8 @@ import {
 } from './calendarWorkspaceToolbar';
 import { calendarToolbarChangeViewFromYear } from './yearViewNavigation';
 import { viewInstantToPlainDateIso } from './calendarPlainDate';
-import {
-  productionCalendarInteractionDisabled,
-  unifiedItemToFullCalendarEvent,
-} from './calendarToFullCalendar';
+import { unifiedItemToFullCalendarEvent } from './calendarToFullCalendar';
+import { useCalendarSchedulingContext } from './scheduling/CalendarSchedulingProvider';
 import { useCalendarEventContentRenderer } from './CalendarEventContent';
 import { CalendarMascotLayer } from './CalendarMascotLayer';
 import { CalendarToolbar } from './CalendarToolbar';
@@ -96,7 +94,11 @@ export const CalendarGridHost = forwardRef<CalendarGridHostHandle, CalendarGridH
     }, [unifiedItems]);
 
     const plugins = useMemo(() => [...FC_PLUGINS], []);
-    const interaction = useMemo(() => productionCalendarInteractionDisabled(), []);
+    const scheduling = useCalendarSchedulingContext();
+    const interaction = useMemo(
+      () => scheduling.interactionOptions,
+      [scheduling.interactionOptions],
+    );
     const renderEventContent = useCalendarEventContentRenderer();
 
     const events = useMemo(
@@ -338,6 +340,13 @@ export const CalendarGridHost = forwardRef<CalendarGridHostHandle, CalendarGridH
                 eventContent={renderEventContent}
                 eventClick={handleEventClick}
                 datesSet={handleDatesSet}
+                dropAccept={scheduling.dropAccept}
+                drop={scheduling.onDrop}
+                eventAllow={scheduling.eventAllow}
+                eventDragStart={scheduling.onEventDragStart}
+                eventDragStop={scheduling.onEventDragStop}
+                eventDrop={scheduling.onEventDrop}
+                eventResize={scheduling.onEventResize}
               />
             ) : (
               <p className="task-panel-message" role="status">Loading calendar timezone…</p>
